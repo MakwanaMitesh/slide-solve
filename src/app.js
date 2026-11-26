@@ -28,6 +28,34 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Ensure the session table exists. We do this with inline SQL instead of
+// connect-pg-simple's `createTableIfMissing`, which reads `table.sql` from
+// node_modules at runtime — a file Vercel does not bundle into the function.
+let sessionTableReady = null;
+function ensureSessionTable() {
+  if (!sessionTableReady) {
+    sessionTableReady = pool
+      .query(
+        `CREATE TABLE IF NOT EXISTS "session" (
+           "sid" VARCHAR NOT NULL COLLATE "default",
+           "sess" JSON NOT NULL,
+           "expire" TIMESTAMP(6) NOT NULL,
+           CONSTRAINT "session_pkey" PRIMARY KEY ("sid")
+         );
+         CREATE INDEX IF NOT EXISTS "IDX_session_expire" ON "session" ("expire");`
+      )
+      .catch((err) => {
+        sessionTableReady = null; // retry on next request
+        throw err;
+      });
+  }
+  return sessionTableReady;
+}
+
+app.use((req, res, next) => {
+  ensureSessionTable().then(() => next(), next);
+});
+
 // Express Session configuration with PostgreSQL persistent store for Serverless environments
 const isProd = process.env.NODE_ENV === 'production';
 app.use(
@@ -35,7 +63,8 @@ app.use(
     store: new pgSession({
       pool: pool,
       tableName: 'session',
-      createTableIfMissing: true
+      createTableIfMissing: false,
+      pruneSessionInterval: false // no background timers in serverless functions
     }),
     name: 'slide_solve_sid',
     secret: process.env.SESSION_SECRET || 'fallback_development_session_secret_32_chars',
@@ -101,6 +130,22 @@ app.use('/api', (req, res) => {
     error: 'Not Found',
     message: `API endpoint '${req.originalUrl}' does not exist.`
   });
+});
+
+// JSON error handler for API routes (prevents HTML error pages breaking res.json() on the client)
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error('Unhandled error:', err);
+  if (res.headersSent) return;
+  const status = err.status || err.statusCode || 500;
+  if (req.originalUrl.startsWith('/api/')) {
+    return res.status(status).json({
+      success: false,
+      error: status >= 500 ? 'Internal Server Error' : 'Request Error',
+      message: status >= 500 ? 'An unexpected server error occurred. Please try again.' : err.message
+    });
+  }
+  res.status(status).send(status >= 500 ? 'Internal Server Error' : err.message);
 });
 
 module.exports = app;

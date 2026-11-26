@@ -21,10 +21,21 @@ const dbPassword = process.env.DB_PASSWORD ? process.env.DB_PASSWORD.trim() : un
 const dbName = process.env.DB_NAME ? process.env.DB_NAME.trim() : 'slide_solve_ads';
 const dbPort = parseInt(process.env.DB_PORT ? process.env.DB_PORT.trim() : '5432', 10);
 
+// Serverless (Vercel): each function instance gets its own pool, so keep it tiny
+// to avoid exhausting the database's connection limit.
+const isServerless = Boolean(process.env.VERCEL);
+const poolLimits = {
+  max: isServerless ? 2 : 10,
+  idleTimeoutMillis: isServerless ? 5000 : 30000,
+  connectionTimeoutMillis: 15000,
+  allowExitOnIdle: isServerless
+};
+
 const poolConfig = cleanDatabaseUrl
   ? {
       connectionString: cleanDatabaseUrl,
-      ssl: { rejectUnauthorized: false }
+      ssl: { rejectUnauthorized: false },
+      ...poolLimits
     }
   : {
       host: dbHost,
@@ -35,9 +46,7 @@ const poolConfig = cleanDatabaseUrl
       ssl: (isRemoteDb || process.env.NODE_ENV === 'production' || process.env.DB_SSL === 'true')
         ? { rejectUnauthorized: false }
         : false,
-      max: 10,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000
+      ...poolLimits
     };
 
 const pool = new Pool(poolConfig);
