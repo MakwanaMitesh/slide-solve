@@ -4,6 +4,7 @@ const cors = require('cors');
 const { requireAdminApi, verifyCsrfToken } = require('../middleware/auth');
 const { validateGoogleAdsConfig } = require('../utils/validation');
 const { getFullGoogleAdsConfig, updateGoogleAdsConfig } = require('../services/adsService');
+const { PRODUCTS, DEFAULT_PRODUCT, getProduct } = require('../config/products');
 
 // Enable CORS for clients consuming the ads configuration
 const corsOptions = {
@@ -13,33 +14,42 @@ const corsOptions = {
 };
 
 /**
- * GET /api/v1/admin/google-ads
- * Retrieves current Google Ads settings (Public, no authentication required).
+ * Resolves the product from the URL (/:product/google-ads) or falls back to
+ * Slide & Solve for the original endpoint (/google-ads).
  */
-router.options('/google-ads', cors(corsOptions));
-router.get('/google-ads', cors(corsOptions), async (req, res) => {
+function resolveProduct(req, res, next) {
+  const product = getProduct(req.params.product || DEFAULT_PRODUCT);
+  if (!product) {
+    return res.status(404).json({
+      success: false,
+      error: 'Not Found',
+      message: `Unknown product '${req.params.product}'. Available products: ${Object.keys(PRODUCTS).join(', ')}.`
+    });
+  }
+  req.product = product;
+  next();
+}
+
+async function getConfigHandler(req, res) {
   try {
-    const config = await getFullGoogleAdsConfig();
+    const config = await getFullGoogleAdsConfig(req.product.key);
     return res.status(200).json({
       success: true,
-      message: 'Google Ads configuration fetched successfully',
+      message: `${req.product.name} Google Ads configuration fetched successfully`,
+      product: req.product.key,
       data: config
     });
   } catch (error) {
-    console.error('Error fetching Google Ads configuration:', error);
+    console.error(`Error fetching Google Ads configuration (${req.product.key}):`, error);
     return res.status(500).json({
       success: false,
       error: 'Internal Server Error',
       message: 'Failed to retrieve Google Ads settings.'
     });
   }
-});
+}
 
-/**
- * PUT /api/v1/admin/google-ads
- * Validates and saves updated settings with PostgreSQL transaction (Admin auth + CSRF required).
- */
-router.put('/google-ads', requireAdminApi, verifyCsrfToken, async (req, res) => {
+async function updateConfigHandler(req, res) {
   try {
     const validation = validateGoogleAdsConfig(req.body);
 
@@ -52,21 +62,48 @@ router.put('/google-ads', requireAdminApi, verifyCsrfToken, async (req, res) => 
       });
     }
 
-    const updatedConfig = await updateGoogleAdsConfig(req.body);
+    const updatedConfig = await updateGoogleAdsConfig(req.body, req.product.key);
 
     return res.status(200).json({
       success: true,
-      message: 'Google Ads configuration updated successfully',
+      message: `${req.product.name} Google Ads configuration updated successfully`,
+      product: req.product.key,
       data: updatedConfig
     });
   } catch (error) {
-    console.error('Error updating Google Ads configuration:', error);
+    console.error(`Error updating Google Ads configuration (${req.product.key}):`, error);
     return res.status(500).json({
       success: false,
       error: 'Internal Server Error',
       message: 'Failed to update Google Ads settings. Changes were rolled back.'
     });
   }
+}
+
+/**
+ * GET /api/v1/admin/products
+ * Lists the products managed by this admin panel.
+ */
+router.get('/products', cors(corsOptions), (req, res) => {
+  return res.status(200).json({
+    success: true,
+    data: Object.values(PRODUCTS)
+  });
 });
+
+/**
+ * GET  /api/v1/admin/google-ads             -> Slide & Solve (original endpoint, unchanged)
+ * GET  /api/v1/admin/:product/google-ads    -> e.g. /api/v1/admin/arrow-go/google-ads
+ * Public, no authentication required.
+ */
+router.options(['/google-ads', '/:product/google-ads'], cors(corsOptions));
+router.get(['/google-ads', '/:product/google-ads'], cors(corsOptions), resolveProduct, getConfigHandler);
+
+/**
+ * PUT  /api/v1/admin/google-ads             -> Slide & Solve
+ * PUT  /api/v1/admin/:product/google-ads    -> e.g. /api/v1/admin/arrow-go/google-ads
+ * Admin session + CSRF token required.
+ */
+router.put(['/google-ads', '/:product/google-ads'], requireAdminApi, verifyCsrfToken, resolveProduct, updateConfigHandler);
 
 module.exports = router;

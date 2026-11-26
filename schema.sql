@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS google_ads_config (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 2a. Multi-product support: each product (Slide & Solve, Arrow Go, ...) has its own config row.
+ALTER TABLE google_ads_config ADD COLUMN IF NOT EXISTS product_key VARCHAR(50);
+UPDATE google_ads_config SET product_key = 'slide-solve' WHERE id = 1 AND product_key IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_google_ads_config_product ON google_ads_config(product_key);
+
 -- 3. Google Ads Platform Configuration Table (Android & iOS)
 -- Stores separate ad unit IDs and application IDs for each mobile platform.
 CREATE TABLE IF NOT EXISTS google_ads_platform_config (
@@ -74,9 +79,10 @@ CREATE TABLE IF NOT EXISTS google_ads_settings (
 -- ============================================================================
 
 -- Default to ads disabled (false) and test mode enabled (true)
-INSERT INTO google_ads_config (id, ads_enabled, test_mode)
-VALUES (1, FALSE, TRUE)
+INSERT INTO google_ads_config (id, product_key, ads_enabled, test_mode)
+VALUES (1, 'slide-solve', FALSE, TRUE)
 ON CONFLICT (id) DO NOTHING;
+UPDATE google_ads_config SET product_key = 'slide-solve' WHERE id = 1 AND product_key IS NULL;
 
 -- Default Android IDs record
 INSERT INTO google_ads_platform_config (config_id, platform, app_id, banner_ad_id, interstitial_ad_id, rewarded_ad_id, app_open_ad_id, native_ad_id)
@@ -91,4 +97,24 @@ ON CONFLICT (config_id, platform) DO NOTHING;
 -- Default format settings and numeric parameters
 INSERT INTO google_ads_settings (config_id, banner_enabled, interstitial_enabled, rewarded_enabled, app_open_enabled, native_enabled, interstitial_frequency, rewarded_coins)
 VALUES (1, TRUE, TRUE, TRUE, TRUE, TRUE, 3, 25)
+ON CONFLICT (config_id) DO NOTHING;
+
+-- ============================================================================
+-- Arrow Go product (same structure, separate configuration)
+-- ============================================================================
+
+-- Keep the id sequence ahead of the explicitly inserted id=1 row
+SELECT setval(pg_get_serial_sequence('google_ads_config', 'id'), GREATEST((SELECT MAX(id) FROM google_ads_config), 1));
+
+INSERT INTO google_ads_config (product_key, ads_enabled, test_mode)
+VALUES ('arrow-go', FALSE, TRUE)
+ON CONFLICT (product_key) DO NOTHING;
+
+INSERT INTO google_ads_platform_config (config_id, platform)
+SELECT id, p.platform FROM google_ads_config, (VALUES ('android'), ('ios')) AS p(platform)
+WHERE product_key = 'arrow-go'
+ON CONFLICT (config_id, platform) DO NOTHING;
+
+INSERT INTO google_ads_settings (config_id)
+SELECT id FROM google_ads_config WHERE product_key = 'arrow-go'
 ON CONFLICT (config_id) DO NOTHING;

@@ -6,11 +6,32 @@ let currentConfig = null;
 let originalConfig = null;
 let csrfToken = null;
 
+const PRODUCTS = {
+  'slide-solve': 'Slide & Solve',
+  'arrow-go': 'Arrow Go'
+};
+const PRODUCT_STORAGE_KEY = 'adsAdmin.selectedProduct';
+
+function getInitialProduct() {
+  const fromUrl = new URLSearchParams(window.location.search).get('product');
+  if (fromUrl && PRODUCTS[fromUrl]) return fromUrl;
+  const fromStorage = localStorage.getItem(PRODUCT_STORAGE_KEY);
+  if (fromStorage && PRODUCTS[fromStorage]) return fromStorage;
+  return 'slide-solve';
+}
+
+let currentProduct = getInitialProduct();
+
+function adsEndpoint() {
+  return `/api/v1/admin/${currentProduct}/google-ads`;
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   const form = document.getElementById('adsConfigForm');
   const btnSave = document.getElementById('btnSaveConfig');
   const btnReset = document.getElementById('btnResetConfig');
   const btnRefresh = document.getElementById('btnRefreshConfig');
+  const productSelect = document.getElementById('productSelect');
 
   // Initialize Toast
   const toastEl = document.getElementById('actionToast');
@@ -55,7 +76,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function loadConfig() {
     try {
       setLoadingState(true);
-      const res = await fetch('/api/v1/admin/google-ads');
+      const res = await fetch(adsEndpoint());
       if (res.status === 401) {
         window.location.replace('/admin/login');
         return;
@@ -195,7 +216,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (previewEl) {
       const fullResponse = {
         success: true,
-        message: 'Google Ads configuration fetched successfully',
+        message: `${PRODUCTS[currentProduct]} Google Ads configuration fetched successfully`,
+        product: currentProduct,
         data: data
       };
       previewEl.textContent = JSON.stringify(fullResponse, null, 2);
@@ -247,7 +269,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           await fetchCsrfToken();
         }
 
-        const res = await fetch('/api/v1/admin/google-ads', {
+        const res = await fetch(adsEndpoint(), {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -269,7 +291,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           showNotification(
             'success',
             'Configuration Saved',
-            'Google Ads configuration successfully updated and committed to PostgreSQL.'
+            `${PRODUCTS[currentProduct]} Google Ads configuration successfully updated and committed to PostgreSQL.`
           );
         } else {
           showNotification(
@@ -307,7 +329,46 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // 10. Product selector (Slide & Solve / Arrow Go)
+  function applyProductToUi() {
+    const name = PRODUCTS[currentProduct];
+    if (productSelect) productSelect.value = currentProduct;
+    const nameLabel = document.getElementById('productNameLabel');
+    const endpointLabel = document.getElementById('productEndpointLabel');
+    if (nameLabel) nameLabel.textContent = name;
+    if (endpointLabel) endpointLabel.textContent = adsEndpoint();
+    document.title = `Google Ads Configuration - ${name} Admin`;
+
+    const url = new URL(window.location.href);
+    url.searchParams.set('product', currentProduct);
+    window.history.replaceState(null, '', url);
+    localStorage.setItem(PRODUCT_STORAGE_KEY, currentProduct);
+  }
+
+  function hasUnsavedChanges() {
+    if (!originalConfig) return false;
+    return JSON.stringify(collectFormData()) !== JSON.stringify(originalConfig);
+  }
+
+  if (productSelect) {
+    productSelect.addEventListener('change', async () => {
+      const next = productSelect.value;
+      if (next === currentProduct) return;
+
+      if (hasUnsavedChanges() &&
+          !confirm(`You have unsaved changes for ${PRODUCTS[currentProduct]}. Switch to ${PRODUCTS[next]} and discard them?`)) {
+        productSelect.value = currentProduct;
+        return;
+      }
+
+      currentProduct = next;
+      applyProductToUi();
+      await loadConfig();
+    });
+  }
+
   // Initial Load
+  applyProductToUi();
   await fetchCsrfToken();
   await loadConfig();
 });

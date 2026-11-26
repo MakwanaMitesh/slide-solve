@@ -1,25 +1,42 @@
 const { pool } = require('../db');
 const { parseBoolean } = require('../utils/validation');
+const { ensureMultiProductSchema } = require('../db/migrations');
+const { DEFAULT_PRODUCT } = require('../config/products');
+
+/**
+ * Resolves the google_ads_config row id for a product key.
+ */
+async function getConfigId(productKey, executor = pool) {
+  await ensureMultiProductSchema();
+  const res = await executor.query(
+    'SELECT id FROM google_ads_config WHERE product_key = $1 LIMIT 1',
+    [productKey]
+  );
+  if (res.rows.length === 0) {
+    throw new Error(`Google Ads configuration for product '${productKey}' not found in database.`);
+  }
+  return res.rows[0].id;
+}
 
 /**
  * Fetches the unified Google Ads configuration from PostgreSQL.
  * Formats the response according to the strict specification.
  */
-async function getFullGoogleAdsConfig(executor = pool) {
+async function getFullGoogleAdsConfig(productKey = DEFAULT_PRODUCT, executor = pool) {
+  const configId = await getConfigId(productKey, executor);
+
   // 1. Fetch main configuration
   const configRes = await executor.query(
-    'SELECT ads_enabled, test_mode FROM google_ads_config WHERE id = 1 LIMIT 1'
+    'SELECT ads_enabled, test_mode FROM google_ads_config WHERE id = $1 LIMIT 1',
+    [configId]
   );
-
-  if (configRes.rows.length === 0) {
-    throw new Error('Default Google Ads configuration record (id=1) not found in database.');
-  }
 
   const mainConfig = configRes.rows[0];
 
   // 2. Fetch platform configs (android and ios)
   const platformRes = await executor.query(
-    'SELECT platform, app_id, banner_ad_id, interstitial_ad_id, rewarded_ad_id, app_open_ad_id, native_ad_id FROM google_ads_platform_config WHERE config_id = 1'
+    'SELECT platform, app_id, banner_ad_id, interstitial_ad_id, rewarded_ad_id, app_open_ad_id, native_ad_id FROM google_ads_platform_config WHERE config_id = $1',
+    [configId]
   );
 
   const androidConfig = {
@@ -54,7 +71,8 @@ async function getFullGoogleAdsConfig(executor = pool) {
 
   // 3. Fetch ad format and behavioral settings
   const settingsRes = await executor.query(
-    'SELECT banner_enabled, interstitial_enabled, rewarded_enabled, app_open_enabled, native_enabled, interstitial_frequency, rewarded_coins FROM google_ads_settings WHERE config_id = 1 LIMIT 1'
+    'SELECT banner_enabled, interstitial_enabled, rewarded_enabled, app_open_enabled, native_enabled, interstitial_frequency, rewarded_coins FROM google_ads_settings WHERE config_id = $1 LIMIT 1',
+    [configId]
   );
 
   const adSettings = {
@@ -91,14 +109,17 @@ async function getFullGoogleAdsConfig(executor = pool) {
  * Updates the configuration within a PostgreSQL transaction.
  * Preserves existing values if not specified in the payload.
  */
-async function updateGoogleAdsConfig(payload) {
+async function updateGoogleAdsConfig(payload, productKey = DEFAULT_PRODUCT) {
+  await ensureMultiProductSchema();
   const client = await pool.connect();
 
   try {
     await client.query('BEGIN');
 
     // 1. Lock and fetch current configuration to merge partial updates safely
-    const currentConfig = await getFullGoogleAdsConfig(client);
+    const configId = await getConfigId(productKey, client);
+    await client.query('SELECT id FROM google_ads_config WHERE id = $1 FOR UPDATE', [configId]);
+    const currentConfig = await getFullGoogleAdsConfig(productKey, client);
 
     // Merge General Settings
     const newAdsEnabled = payload.ads_enabled !== undefined ? parseBoolean(payload.ads_enabled) : currentConfig.ads_enabled;
@@ -107,8 +128,8 @@ async function updateGoogleAdsConfig(payload) {
     await client.query(
       `UPDATE google_ads_config 
        SET ads_enabled = $1, test_mode = $2, updated_at = CURRENT_TIMESTAMP 
-       WHERE id = 1`,
-      [newAdsEnabled, newTestMode]
+       WHERE id = $3`,
+      [newAdsEnabled, newTestMode, configId]
     );
 
     // Merge Android Platform Settings
@@ -124,8 +145,8 @@ async function updateGoogleAdsConfig(payload) {
       await client.query(
         `UPDATE google_ads_platform_config 
          SET app_id = $1, banner_ad_id = $2, interstitial_ad_id = $3, rewarded_ad_id = $4, app_open_ad_id = $5, native_ad_id = $6, updated_at = CURRENT_TIMESTAMP 
-         WHERE config_id = 1 AND platform = 'android'`,
-        [androidAppId, androidBannerId, androidInterstitialId, androidRewardedId, androidAppOpenId, androidNativeId]
+         WHERE config_id = $7 AND platform = 'android'`,
+        [androidAppId, androidBannerId, androidInterstitialId, androidRewardedId, androidAppOpenId, androidNativeId, configId]
       );
     }
 
@@ -142,8 +163,8 @@ async function updateGoogleAdsConfig(payload) {
       await client.query(
         `UPDATE google_ads_platform_config 
          SET app_id = $1, banner_ad_id = $2, interstitial_ad_id = $3, rewarded_ad_id = $4, app_open_ad_id = $5, native_ad_id = $6, updated_at = CURRENT_TIMESTAMP 
-         WHERE config_id = 1 AND platform = 'ios'`,
-        [iosAppId, iosBannerId, iosInterstitialId, iosRewardedId, iosAppOpenId, iosNativeId]
+         WHERE config_id = $7 AND platform = 'ios'`,
+        [iosAppId, iosBannerId, iosInterstitialId, iosRewardedId, iosAppOpenId, iosNativeId, configId]
       );
     }
 
@@ -161,15 +182,15 @@ async function updateGoogleAdsConfig(payload) {
       await client.query(
         `UPDATE google_ads_settings 
          SET banner_enabled = $1, interstitial_enabled = $2, rewarded_enabled = $3, app_open_enabled = $4, native_enabled = $5, interstitial_frequency = $6, rewarded_coins = $7, updated_at = CURRENT_TIMESTAMP 
-         WHERE config_id = 1`,
-        [bannerEnabled, interstitialEnabled, rewardedEnabled, appOpenEnabled, nativeEnabled, interstitialFrequency, rewardedCoins]
+         WHERE config_id = $8`,
+        [bannerEnabled, interstitialEnabled, rewardedEnabled, appOpenEnabled, nativeEnabled, interstitialFrequency, rewardedCoins, configId]
       );
     }
 
     await client.query('COMMIT');
 
     // Return the updated data structure
-    return await getFullGoogleAdsConfig();
+    return await getFullGoogleAdsConfig(productKey);
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
