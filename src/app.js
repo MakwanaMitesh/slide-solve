@@ -120,7 +120,7 @@ app.use('/api/v1/admin', adminAdsRoutes);
 // ==============================================================================
 // Existing Static Website & Game Assets
 // ==============================================================================
-app.use(express.static(path.join(__dirname, '..', 'public')));
+app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
 app.use(express.static(path.join(__dirname, '..')));
 
 // 404 handler for API routes
